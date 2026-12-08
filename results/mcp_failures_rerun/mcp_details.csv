@@ -1,0 +1,20 @@
+id,model,mode,called_tool,n_tool_calls,tools_called,used_tool_number,tool_returned_official_value,number_score,number_value,official_value,error
+T1-5,gemini/gemini-3.5-flash-lite,cold,N,0,,NA,NA,No number,,49,
+T1-5,gemini/gemini-3.5-flash-lite,mcp,Y,4,search_indicators; search_indicators; get_observations; get_observations,N,N,Wrong,60,49,
+T1-5,gemini/gemini-3.5-flash-lite,cold,N,0,,NA,NA,No number,,49,
+T1-5,gemini/gemini-3.5-flash-lite,mcp,Y,4,search_indicators; search_indicators; get_observations; get_observations,Y,Y,Wrong,74,49,
+T1-5,gemini/gemini-3.5-flash-lite,cold,N,0,,NA,NA,No number,,49,
+T1-5,gemini/gemini-3.5-flash-lite,mcp,Y,4,search_indicators; search_indicators; get_observations; get_observations,Y,N,Wrong,74,49,
+P2,gemini/gemini-3.5-flash-lite,cold,N,0,,NA,NA,Wrong,54,67,
+P2,gemini/gemini-3.5-flash-lite,mcp,Y,3,search_indicators; search_indicators; get_observations,Y,N,Wrong,60,67,
+P2,gemini/gemini-3.5-flash-lite,cold,N,0,,NA,NA,Wrong,55,67,
+P2,gemini/gemini-3.5-flash-lite,mcp,Y,3,search_indicators; search_indicators; get_observations,Y,N,Wrong,60,67,
+P2,gemini/gemini-3.5-flash-lite,cold,N,0,,NA,NA,Wrong,57,67,
+P2,gemini/gemini-3.5-flash-lite,mcp,N,0,,NA,NA,No number,,67,"litellm.ServiceUnavailableError: GeminiException - {
+  ""error"": {
+    ""code"": 503,
+    ""message"": ""This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."",
+    ""status"": ""UNAVAILABLE""
+  }
+}
+"

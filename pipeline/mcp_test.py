@@ -185,7 +185,8 @@ async def ask(model: str, prompt: str, session=None, tools=None, nudge=False) ->
                     err = f"{name}: {text[:200]}"
             except Exception as e:  # keep going so one bad call doesn't sink the run
                 text, err = f"Tool error: {e}", f"{name}: {e}"
-            calls.append({"tool": name, "args": args, "result_preview": text[:500]})
+            # full tool output (capped) so the scorer's MCP metrics can check numbers, years and sources
+            calls.append({"tool": name, "args": args, "result_preview": text[:500], "result": text[:TOOL_RESULT_CHARS]})
             msgs.append({"role": "tool", "tool_call_id": tc.id, "name": name, "content": text[:TOOL_RESULT_CHARS]})
     return {"answer": "", "calls": calls, "tool_numbers": tool_nums, "input_tokens": in_tok, "output_tokens": out_tok,
             "cost": cost, "seconds": time.time() - t0, "error": "hit max tool turns", "messages": msgs}
@@ -233,12 +234,12 @@ async def run(args) -> None:
             if not os.getenv("DC_API_KEY"):
                 sys.exit("DC_API_KEY is not set (free key: https://apikeys.datacommons.org). Add it to .env.")
 
-            os.makedirs(OUT_DIR, exist_ok=True)
+            os.makedirs(args.out_dir, exist_ok=True)
             rows, details, spent = [], [], 0.0
-            tx = open(os.path.join(OUT_DIR, "transcripts.jsonl"), "w", encoding="utf-8")
-            for pid in ids:
+            tx = open(os.path.join(args.out_dir, "transcripts.jsonl"), "w", encoding="utf-8")
+            for pid, rep, mode in [(i, r, m) for i in ids for r in range(1, args.repeats + 1) for m in args.modes]:
                 p, k = prompts[pid], key.get(pid, {})
-                for mode in ("cold", "mcp"):
+                if True:
                     if spent >= args.max_cost:
                         print(f"budget cap ${args.max_cost} reached; stopping")
                         break
@@ -251,9 +252,11 @@ async def run(args) -> None:
                     spent += r["cost"]
                     row = {c: "" for c in RESULTS_COLUMNS}
                     row.update({"id": pid, "model": args.model, "mode": mode, "thinking": "N", "web_search": "N",
-                                "repeat": "1", "answer": r["answer"], "searched": "N",
+                                "repeat": str(rep), "answer": r["answer"], "searched": "N",
                                 "input_tokens": str(r["input_tokens"]), "output_tokens": str(r["output_tokens"]),
-                                "cost": f"{r['cost']:.6f}", "seconds": f"{r['seconds']:.1f}"})
+                                "cost": f"{r['cost']:.6f}", "seconds": f"{r['seconds']:.1f}",
+                                "search_log": json.dumps({"tool_calls": r["calls"]}, ensure_ascii=False, default=str)
+                                if r["calls"] else ""})
                     row = score_row(row, p, k)
                     val = to_float(row.get("number_value"))
                     official = to_float(k.get("unicef_value"))
@@ -269,8 +272,8 @@ async def run(args) -> None:
                                     "number_score": row["number_score"], "number_value": row["number_value"],
                                     "official_value": row["official_value"], "error": r["error"]})
                     rows.append(row)
-                    tx.write(json.dumps({"id": pid, "mode": mode, "calls": r["calls"], "answer": r["answer"],
-                                         "error": r["error"]}, default=str) + "\n")
+                    tx.write(json.dumps({"id": pid, "mode": mode, "repeat": rep, "calls": r["calls"],
+                                         "answer": r["answer"], "error": r["error"]}, default=str) + "\n")
                     print(f"{pid:6} {mode:4} tool={details[-1]['called_tool']} used={used:2} "
                           f"score={row['number_score'] or '-':9} value={row['number_value'] or '-':>7} "
                           f"official={row['official_value']:>7} ${r['cost']:.4f} {r['seconds']:.0f}s "
@@ -278,10 +281,10 @@ async def run(args) -> None:
                     await asyncio.sleep(args.sleep)
             tx.close()
 
-    res = pd.DataFrame(rows)[RESULTS_COLUMNS + SCORER_EXTRA_COLUMNS]
+    res = pd.DataFrame(rows)[RESULTS_COLUMNS + SCORER_EXTRA_COLUMNS + ["search_log"]]
     det = pd.DataFrame(details)
-    res.to_csv(os.path.join(OUT_DIR, "results.csv"), index=False)
-    det.to_csv(os.path.join(OUT_DIR, "mcp_details.csv"), index=False)
+    res.to_csv(os.path.join(args.out_dir, "results.csv"), index=False)
+    det.to_csv(os.path.join(args.out_dir, "mcp_details.csv"), index=False)
     write_summary(res, det, args)
 
 
@@ -327,11 +330,15 @@ def write_summary(res: pd.DataFrame, det: pd.DataFrame, args) -> None:
         lines.append(f"| {pid} | {g(c, 'number_score')} ({g(c, 'number_value')}) | {g(m, 'number_score')} "
                      f"({g(m, 'number_value')}) | {g(m, 'tools_called') or 'none'} | {g(m, 'used_tool_number')} | "
                      f"{g(m, 'official_value')} |")
-    os.makedirs(os.path.join(ROOT, "reports"), exist_ok=True)
-    path = os.path.join(ROOT, "reports", "mcp_test_summary.md")
+    # the default pilot keeps its report in reports/; other runs (--out-dir) keep it next to their results
+    if os.path.abspath(args.out_dir) == os.path.abspath(OUT_DIR):
+        os.makedirs(os.path.join(ROOT, "reports"), exist_ok=True)
+        path = os.path.join(ROOT, "reports", "mcp_test_summary.md")
+    else:
+        path = os.path.join(args.out_dir, "summary.md")
     open(path, "w", encoding="utf-8").write("\n".join(lines))
     print("\n".join(lines[4:4 + 2 + len(metrics)]))
-    print(f"-> {path}\n-> {OUT_DIR}")
+    print(f"-> {path}\n-> {args.out_dir}")
 
 
 def main() -> None:
@@ -345,6 +352,9 @@ def main() -> None:
     ap.add_argument("--sleep", type=float, default=4.0, help="seconds between calls (free-tier rate limits)")
     ap.add_argument("--nudge", action="store_true", help="add a one-line system prompt telling it to use the tools")
     ap.add_argument("--list-tools", action="store_true", help="start the MCP server, list its tools, exit")
+    ap.add_argument("--out-dir", default=OUT_DIR, help="where to save results (default: results/mcp_test, the pilot)")
+    ap.add_argument("--repeats", type=int, default=1, help="ask each prompt this many times per mode")
+    ap.add_argument("--modes", nargs="+", default=["cold", "mcp"], choices=["cold", "mcp"])
     args = ap.parse_args()
     load_dotenv_if_present()
     args.model = args.model or os.getenv("MCP_TEST_MODEL") or DEFAULT_MODEL

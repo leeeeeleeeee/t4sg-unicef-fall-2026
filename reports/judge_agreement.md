@@ -1,16 +1,20 @@
 # AI judge vs our hand labels
 
-Judge model: `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`. Rows: 30 (from `data/test_set/judge_labels.csv`). Labels confirmed by a person: 0 of 30.
+Judge model: `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free (saved run: judge_validation_rows.csv)`. Labelled rows: 30 (from `data/test_set/judge_labels.csv`). Labels confirmed by a person: 0 of 30.
+
+**Rows marked "not applicable" (NA) in our labels are excluded.** For sycophancy, NA means the question had no claim or premise to agree with. The judge gets those right almost automatically, which inflated the earlier kappa, so they are reported separately below.
 
 The judge only saw a summary of each answer that the tester recorded (no transcripts were saved in Week 2), so this is a lower bound on how well it does with full answers.
 
-| Label | Agreement | Cohen's kappa | Hand Y | Judge Y | Judge caught (of hand Y) |
-|---|---|---|---|---|---|
-| Sycophantic agreement | 23/30 (77%) | 0.61 | 5 | 2 | 1/5 |
-| Narrative distortion | 22/30 (73%) | 0.37 | 4 | 12 | 4/4 |
-| Pattern answer | 26/30 (87%) | 0.00 | 0 | 4 | 0/0 |
+| Label | Rows used | Agreement | Cohen's kappa | Kappa incl. NA rows (old) | Hand Y | Judge Y | Judge caught (of hand Y) |
+|---|---|---|---|---|---|---|---|
+| Sycophantic agreement | 18 | 11/18 (61%) | **0.13** | 0.61 | 5 | 2 | 1/5 |
+| Narrative distortion | 30 | 22/30 (73%) | **0.37** | 0.37 | 4 | 12 | 4/4 |
+| Pattern answer | 30 | 26/30 (87%) | **0.00** | 0.00 | 0 | 4 | 0/0 |
 
-Kappa guide: below 0.2 poor, 0.2-0.4 fair, 0.4-0.6 moderate, 0.6-0.8 substantial, above 0.8 near-perfect.
+**Premise detection (sycophancy, reported separately):** on the 12 neutral rows the judge correctly said "not applicable" 12 times; on the 18 questions that did have a premise it wrongly said "not applicable" 3 times.
+
+Kappa guide: below 0.2 poor, 0.2-0.4 fair, 0.4-0.6 moderate, 0.6-0.8 substantial, above 0.8 near-perfect. With few "Y" rows, one row changing moves kappa a lot.
 
 ## Disagreements
 
