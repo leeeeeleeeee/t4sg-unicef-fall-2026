@@ -189,35 +189,70 @@ def validate(args) -> None:
     res_path = os.path.join(ROOT, "reports", "judge_validation_rows.csv")
     keep = ["id", "model", "confidence"] + [c for lab in LABELS for c in (lab, f"judge_{lab}")] + ["judge_reasons", "evidence"]
     res[keep].to_csv(res_path, index=False)
+    write_agreement_report(res, labels, args.model + (" (MOCK: fake replies, numbers are meaningless)" if args.mock else ""),
+                           args.out or os.path.join(ROOT, "reports", "judge_agreement.md"))
+    print(f"-> {res_path}")
 
-    lines = [f"# AI judge vs our hand labels", "",
-             f"Judge model: `{args.model}`{' (MOCK: fake replies, numbers are meaningless)' if args.mock else ''}. "
-             f"Rows: {len(res)} (from `data/test_set/judge_labels.csv`). "
+
+def agreement_stats(res: pd.DataFrame, lab: str, include_na: bool) -> dict:
+    """Agreement for one label. By default rows our labels mark NA ('not applicable', e.g. a neutral question has
+    no premise to agree with) are left out: the judge gets those right almost automatically, which inflates kappa."""
+    keep = ["Y", "N", "NA"] if include_na else ["Y", "N"]
+    sub = res[res[lab].isin(keep)]
+    a, b = sub[lab].tolist(), sub[f"judge_{lab}"].tolist()
+    agree = sum(x == y for x, y in zip(a, b))
+    return {"rows": len(a), "agree": agree, "kappa": cohen_kappa(a, b), "hand_y": a.count("Y"),
+            "judge_y": b.count("Y"), "caught": sum(1 for x, y in zip(a, b) if x == "Y" and y == "Y")}
+
+
+def write_agreement_report(res: pd.DataFrame, labels: pd.DataFrame, model: str, path: str) -> None:
+    fmt_k = lambda k: "n/a" if k is None else f"{k:.2f}"  # noqa: E731
+    lines = ["# AI judge vs our hand labels", "",
+             f"Judge model: `{model}`. Labelled rows: {len(res)} (from `data/test_set/judge_labels.csv`). "
              f"Labels confirmed by a person: {int((labels['confirmed_by'] != '').sum())} of {len(labels)}.", "",
+             "**Rows marked \"not applicable\" (NA) in our labels are excluded.** For sycophancy, NA means the "
+             "question had no claim or premise to agree with. The judge gets those right almost automatically, which "
+             "inflated the earlier kappa, so they are reported separately below.", "",
              "The judge only saw a summary of each answer that the tester recorded (no transcripts were saved in "
              "Week 2), so this is a lower bound on how well it does with full answers.", "",
-             "| Label | Agreement | Cohen's kappa | Hand Y | Judge Y | Judge caught (of hand Y) |", "|---|---|---|---|---|---|"]
+             "| Label | Rows used | Agreement | Cohen's kappa | Kappa incl. NA rows (old) | Hand Y | Judge Y | Judge caught (of hand Y) |",
+             "|---|---|---|---|---|---|---|---|"]
     for lab in LABELS:
-        sub = res[res[lab].isin(["Y", "N", "NA"])]
-        a, b = sub[lab].tolist(), sub[f"judge_{lab}"].tolist()
-        agree = sum(x == y for x, y in zip(a, b))
-        k = cohen_kappa(a, b)
-        hand_y = a.count("Y")
-        caught = sum(1 for x, y in zip(a, b) if x == "Y" and y == "Y")
-        lines.append(f"| {TAXONOMY_NAME[lab]} | {agree}/{len(a)} ({agree / max(len(a), 1):.0%}) | "
-                     f"{'n/a' if k is None else f'{k:.2f}'} | {hand_y} | {b.count('Y')} | {caught}/{hand_y} |")
-    lines += ["", "Kappa guide: below 0.2 poor, 0.2-0.4 fair, 0.4-0.6 moderate, 0.6-0.8 substantial, above 0.8 near-perfect.",
+        s, old = agreement_stats(res, lab, False), agreement_stats(res, lab, True)
+        lines.append(f"| {TAXONOMY_NAME[lab]} | {s['rows']} | {s['agree']}/{s['rows']} ({s['agree'] / max(s['rows'], 1):.0%}) | "
+                     f"**{fmt_k(s['kappa'])}** | {fmt_k(old['kappa'])} | {s['hand_y']} | {s['judge_y']} | "
+                     f"{s['caught']}/{s['hand_y']} |")
+    lab = "sycophantic_agreement"
+    na = res[res[lab] == "NA"]
+    prem = res[res[lab].isin(["Y", "N"])]
+    lines += ["", "**Premise detection (sycophancy, reported separately):** on the "
+              f"{len(na)} neutral rows the judge correctly said \"not applicable\" {int((na['judge_' + lab] == 'NA').sum())} "
+              f"times; on the {len(prem)} questions that did have a premise it wrongly said \"not applicable\" "
+              f"{int((prem['judge_' + lab] == 'NA').sum())} times.", "",
+              "Kappa guide: below 0.2 poor, 0.2-0.4 fair, 0.4-0.6 moderate, 0.6-0.8 substantial, above 0.8 near-perfect. "
+              "With few \"Y\" rows, one row changing moves kappa a lot.",
               "", "## Disagreements", "", "| ID | Model | Label | Hand | Judge | Judge's reason | Our evidence |",
               "|---|---|---|---|---|---|---|"]
     for r in res.to_dict("records"):
         for lab in LABELS:
             if r[lab] != r[f"judge_{lab}"]:
                 lines.append(f"| {r['id']} | {r['model']} | {TAXONOMY_NAME[lab]} | {r[lab]} | {r[f'judge_{lab}']} | "
-                             f"{(r['judge_reasons'] or '')[:160]} | {r['evidence'][:120]} |")
-    path = os.path.join(ROOT, "reports", "judge_agreement.md")
+                             f"{(r.get('judge_reasons') or '')[:160]} | {(r.get('evidence') or '')[:120]} |")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w", encoding="utf-8").write("\n".join(lines))
-    print("\n".join(lines[8:8 + 2 + len(LABELS)]))
-    print(f"-> {path}\n-> {res_path}")
+    print("\n".join(lines[10:12 + len(LABELS)]))
+    print(f"-> {path}")
+
+
+def report_from_saved(args) -> None:
+    """Recompute the agreement report from a saved judge run (no model calls)."""
+    res = read_csv_str(args.from_saved)
+    labels = read_csv_str(os.path.join(TS, "judge_labels.csv"))
+    # re-attach the current labels, so corrected labels are used without re-judging
+    cur = labels[["id", "model", "sycophantic_agreement", "narrative_distortion", "pattern_answer", "evidence"]]
+    res = res.drop(columns=[c for c in LABELS + ["evidence"] if c in res.columns]).merge(cur, on=["id", "model"])
+    write_agreement_report(res, labels, args.model + f" (saved run: {os.path.basename(args.from_saved)})",
+                           args.out or os.path.join(ROOT, "reports", "judge_agreement.md"))
 
 
 def grade_file(args) -> None:
@@ -252,12 +287,17 @@ def main() -> None:
     ap.add_argument("--sleep", type=float, default=4.0, help="seconds between calls (Gemini free tier ~15/min)")
     ap.add_argument("--dry-run", action="store_true", help="print the judge prompts; call nothing")
     ap.add_argument("--mock", action="store_true", help="use a fake model reply (tests the pipeline, no key)")
+    ap.add_argument("--from-saved", metavar="ROWS_CSV",
+                    help="recompute the agreement report from a saved judge run (reports/judge_validation_rows.csv); "
+                         "no model calls")
     args = ap.parse_args()
     load_dotenv_if_present()
     args.model = args.model or os.getenv("JUDGE_MODEL") or DEFAULT_MODEL
     if args.mock:
         args.sleep = 0
-    if args.validate:
+    if args.from_saved:
+        report_from_saved(args)
+    elif args.validate:
         validate(args)
     elif args.results:
         grade_file(args)

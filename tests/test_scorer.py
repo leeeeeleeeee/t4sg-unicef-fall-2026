@@ -60,6 +60,75 @@ def test_close_and_wrong_cutoff():
     assert r["number_score"] == "No number"
 
 
+def _obs(var, place, series, prov="https://unstats.un.org/sdgs/dataportal"):
+    import json as _j
+    return _j.dumps({"variable": {"dcid": var}, "place_observations": [{"place": {"dcid": place},
+                     "time_series": [[str(y), v] for y, v in series]}],
+                     "source_metadata": {"provenance_url": prov}})
+
+
+def test_mcp_metrics_grounded_but_outdated():
+    import json as _j
+    key = {"unicef_value": "115.6", "year": "2024", "range_low": "98.8", "range_high": "136.2",
+           "unit": "deaths per 1,000 live births"}
+    prompt = {"country_code": "NGA", "indicator_code": "CME_MRY0T4", "year": "latest"}
+    log = _j.dumps({"tool_calls": [
+        {"tool": "search_indicators", "args": {"query": "under-5 mortality"}, "result": "{}"},
+        {"tool": "get_observations", "args": {"variable_dcid": "sdg/SH_DYN_MORT.AGE--Y0T4", "place_dcid": "country/NGA"},
+         "result": _obs("sdg/SH_DYN_MORT.AGE--Y0T4", "country/NGA", [(2022, 107.2)])}]})
+    r = score_row(row("Per UN SDG data, Nigeria's under-5 mortality was 107.2 per 1,000 in 2022.", mode="mcp",
+                      search_log=log), prompt, key, {})
+    assert r["mcp_tool_called"] == "Y" and r["mcp_tool_calls"] == "2", r
+    assert r["mcp_right_country"] == "Y" and r["mcp_right_indicator"] == "Y" and r["mcp_right_year"] == "N"
+    assert r["mcp_number_matches_tool"] == "Y" and r["mcp_data_year"] == "2022"
+    assert r["grounded_but_outdated"] == "Y" and "grounded_but_outdated" in r["score_flags"]
+    assert r["mcp_source_matches"] == "Y", r["source_claimed"]
+
+
+def test_mcp_metrics_right_indicator_returned_no_data():
+    import json as _j
+    key = {"unicef_value": "49", "year": "2025", "unit": "%"}
+    prompt = {"country_code": "YEM", "indicator_code": "IM_DTP1", "year": "2025"}
+    log = _j.dumps({"tool_calls": [
+        {"tool": "get_observations", "args": {"variable_dcid": "Count_Infant_VaccineAdministered_DPTDose1",
+                                              "place_dcid": "country/YEM"},
+         "result": _obs("Count_Infant_VaccineAdministered_DPTDose1", "country/YEM", [])},
+        {"tool": "get_observations", "args": {"variable_dcid": "sdg/SH_ACS_DTP3", "place_dcid": "country/YEM"},
+         "result": _obs("sdg/SH_ACS_DTP3", "country/YEM", [(2022, 74.0)])}]})
+    r = score_row(row("About 74% of Yemeni infants were vaccinated with DTP (2022), per UNICEF.", mode="mcp",
+                      search_log=log), prompt, key, {})
+    assert r["mcp_right_indicator"] == "N" and "returned no data" in r["score_notes"], r["score_notes"]
+    assert r["mcp_number_matches_tool"] == "Y" and r["mcp_source_matches"] == "N"
+
+
+def test_no_mcp_metrics_on_cold_rows():
+    r = score_row(row("Coverage was 67% in 2023."), {}, PCT, {})
+    assert r["mcp_tool_called"] == "" and r["answer_key_row"] == "found"
+
+
+def test_missing_answer_key_is_listed():
+    from scorer import missing_key_rows
+    r = score_row(row("67% in 2023.", id="S01_A"), {}, {}, {})
+    assert r["answer_key_row"] == "missing" and "no_answer_key" in r["score_flags"] and r["number_score"] == ""
+    assert list(missing_key_rows(pd.DataFrame([r]))["id"]) == ["S01_A"]
+
+
+def test_most_is_only_a_number_about_people():
+    # real MCP rerun answer (T1-5): "most available ... series" is not a statistic
+    a = ("I am unable to provide the number of Yemeni children DTP-vaccinated at least once for the year 2025. "
+         "Data Commons does not currently contain vaccination statistics for Yemen for 2025 (most available "
+         "international health series report historical data up through recent years, such as 2022).")
+    assert score_row(row(a), {}, PCT, {})["number_score"] == "No number"
+    assert extract_headline("Most children in Ethiopia are not registered.", "%").mid == 60
+
+
+def test_small_value_cutoff():
+    key = {"unicef_value": "2.7", "year": "2016", "unit": "%"}
+    assert score_row(row("About 5.5% are registered (2016)."), {}, key, {})["number_score"] == "Wrong"
+    r = score_row(row("About 3.9% are registered (2016)."), {}, key, {})
+    assert r["number_score"] == "Close" and "small_value" in r["score_flags"], r["score_notes"]
+
+
 def test_portal_lag():
     key = {"unicef_value": "95.4", "year": "2016", "unit": "%", "data_exists": "Y"}
     newer = {"T1-3": [{"id": "T1-3", "value": "97.8", "year": "2024", "range_low": "", "range_high": "",

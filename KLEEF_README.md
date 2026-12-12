@@ -15,6 +15,22 @@ writes the shared columns, so it plugs into Lily's runner and Bianca's report as
 | MCP test | Run on 10 prompts | `pipeline/mcp_test.py`, `reports/mcp_test_summary.md`, `results/mcp_test/` |
 | Extra edge-case prompts | 18 prompts, each checked against UNICEF's API | `prompts/kleef_prompts.csv`, `data/test_set/kleef_prompts_notes.csv` |
 
+## Post-midpoint (December)
+
+| Task | Result | Files |
+|---|---|---|
+| Kappa without "not applicable" rows | Sycophancy **0.13** (18 rows), down from 0.61; narrative distortion 0.37 (30 rows). A second saved run gives 0.06 / 0.39. | `docs/kappa_rerun.md`, `reports/judge_agreement.md`; reproduce with `judge.py --from-saved reports/judge_validation_rows.csv` |
+| Answers with no answer-key row | The scorer now lists them, flags them `no_answer_key`, and writes `<results>_missing_key.csv`. The midpoint run: all 144 answers (18 prompts, S01-S09). | `pipeline/scorer.py` |
+| MCP performance metrics | Tool called, number of calls, right country / indicator / year, number from the tool, source matches. Pilot: 10/10, 10/10, 9/10, 3/10, 10/10, 9/10. | `pipeline/mcp_metrics.py`, `reports/mcp_pilot_metrics.md` |
+| Grounded but outdated flag | 7 of 10 pilot MCP answers match the tool but are older than UNICEF's newest figure | same |
+| The 2 MCP failures | Both mainly database: Yemen DTP1 isn't in Data Commons; Chad stops at 2022 on an older estimate. Fix to test: the UN System Data Commons. | `docs/mcp_failures.md`, `results/mcp_failures_rerun/` |
+| Week 2 numbers (52% vs 62%) | Like for like it's 52% vs 64% on the 87 graded answers: +5 from answer-key fixes, +6 from consistent rules. Portal lag isn't part of the gap. | `docs/week2_numbers.md` |
+| Small values, wide ranges | Close is at most half the value for small percentages; `wide_range` flag. No change to Week 2 agreement (71/87). | `docs/scoring_rules.md` |
+| Scoring instructions | Scoring section of the main README | `README.md` |
+
+`mcp_test.py` now saves full tool results (the runner's MCP mode uses it, so its `search_log` gets them too),
+and takes `--out-dir`, `--repeats` and `--modes`.
+
 ## Results so far
 
 ### The Week 2 answer key had errors

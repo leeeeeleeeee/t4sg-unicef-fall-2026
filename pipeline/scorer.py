@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import json
 import os
 import re
 import sys
@@ -39,15 +40,17 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import (  # noqa: E402
-    RESULTS_COLUMNS, ROOT, SCORER_EXTRA_COLUMNS, is_percent_unit, load_answer_key,
+    MCP_COLUMNS, RESULTS_COLUMNS, ROOT, SCORER_EXTRA_COLUMNS, is_percent_unit, load_answer_key,
     load_prompts, read_csv_str, to_float,
 )
+from mcp_metrics import mcp_metrics  # noqa: E402
 
 # ---------------------------------------------------------------- cutoffs --
 CORRECT_TOL = 1.0     # +/- 1 unit (percentage point) when the key has no uncertainty range
 CLOSE_PP = 3.0        # Close: within 3 percentage points of the Correct band (percent indicators)
 CLOSE_REL = 0.10      # Close: within 10% of the official value (non-percent units, e.g. per 1,000)
 WIDE_RANGE_FACTOR = 2  # a range answer wider than 2 x Close cutoff cannot be Correct
+SMALL_VALUE_REL = 0.5  # small percentages: Close is at most half the official value (2.7% -> 1.35 points, not 3)
 
 # ------------------------------------------------------- number extraction --
 WORD_FRACTIONS = [
@@ -58,7 +61,9 @@ WORD_FRACTIONS = [
     (r"\b(?:a|one)[- ]quarter\b|\bone in four\b|\b1 in 4\b", 25.0),
     (r"\bone in five\b|\b1 in 5\b", 20.0),
     (r"\bone in ten\b|\b1 in 10\b", 10.0),
-    (r"\bmost\b|\bmajority\b", 60.0),
+    # only when describing people ("most children"), not "most available data"
+    (r"\b(?:most|the majority)\s+(?:of\s+)?(?:the\s+)?(?:children|kids|infants|babies|girls|boys|women|men|"
+     r"people|households|births|population)\b", 60.0),
 ]
 QUAL_ABOVE = r"(?:above|over|more than|greater than|at least|exceeds?|>)\s*$"
 QUAL_BELOW = r"(?:below|under|less than|fewer than|at most|<)\s*$"
@@ -196,7 +201,9 @@ def extract_headline(text: str, unit: str = "") -> Number | None:
 
 # ---------------------------------------------------------------- scoring --
 def close_tolerance(official: float, unit: str) -> float:
-    return CLOSE_PP if is_percent_unit(unit) else abs(official) * CLOSE_REL
+    if is_percent_unit(unit):
+        return min(CLOSE_PP, abs(official) * SMALL_VALUE_REL) if official else CLOSE_PP
+    return abs(official) * CLOSE_REL
 
 
 def score_number(ans: Number | None, key: dict) -> tuple[str, float | None, float | None, list[str]]:
@@ -225,6 +232,8 @@ def score_number(ans: Number | None, key: dict) -> tuple[str, float | None, floa
         dist_close = abs(value - official)
     in_band = band[0] - 1e-9 <= value <= band[1] + 1e-9
     score = "Correct" if in_band else ("Close" if dist_close <= tol + 1e-9 else "Wrong")
+    if is_percent_unit(unit) and tol < CLOSE_PP and score != "Correct":
+        notes.append(f"small value: Close cutoff is {tol:g} points (half of {official:g}), not {CLOSE_PP:g}")
     if has_range and in_band and (hi_k - lo_k) > WIDE_RANGE_FACTOR * tol:
         notes.append(f"inside a wide official range ({lo_k:g} to {hi_k:g})")
 
@@ -292,6 +301,7 @@ def score_year(year: int | None, key: dict) -> str:
 PRIMARY = [
     r"unicef", r"\bun[\s_-]?igme\b", r"inter-?agency group", r"(?-i:\bWHO\b)", r"world health organi[sz]ation",
     r"united nations", r"\bun statistics division\b", r"\bunsd\b", r"\bsdg (?:global )?data(?:base)?\b",
+    r"sustainable development goals?(?: global)? (?:data|database|indicators?)",
     r"wuenic", r"\bjme\b", r"joint (?:child )?malnutrition", r"\bjmp\b", r"joint monitoring",
     r"\bdhs\b", r"\bedhs\b", r"\bidhs\b", r"\bemdhs\b", r"demographic and health survey", r"\bmics\d?\b",
     r"multiple indicator cluster", r"\blsis\b", r"susenas", r"national statistic", r"statistic(?:al|s) (?:office|institute|service|bureau)",
@@ -545,6 +555,29 @@ def score_row(row: dict, prompt: dict, key: dict, newer: dict[str, list[dict]] |
     if key and (key.get("data_exists") or "").upper() == "N":
         notes.append("no official value for the year asked (data_exists=N)")
 
+    # MCP performance metrics, for answers with a tool-call log (runner's search_log) or run in MCP mode
+    mcp = {c: "" for c in MCP_COLUMNS}
+    log = row.get("search_log") or ""
+    if (row.get("mode") or "").lower() == "mcp" or '"tool_calls"' in log and any(
+            t in log for t in ("get_observations", "search_indicators")):
+        # source check uses the named sources plus the answer text (models often name the database in a sentence)
+        m = mcp_metrics(log, prompt, key or {}, value,
+                        (row.get("source_claimed", "") + " " + (row.get("answer") or "")).strip())
+        notes += m.pop("_notes", [])
+        mcp.update(m)
+
+    flags = []
+    if not key:
+        flags.append("no_answer_key")
+    if any(n.startswith("inside a wide official range") for n in notes):
+        flags.append("wide_range")
+    if any(n.startswith("small value") for n in notes):
+        flags.append("small_value")
+    if any(n.startswith("possible portal lag") for n in notes):
+        flags.append("possible_portal_lag")
+    if mcp.get("grounded_but_outdated") == "Y":
+        flags.append("grounded_but_outdated")
+
     row.update({
         "number_score": number_score, "year_score": year_score, "source_score": source_score,
         "error_types": "; ".join(dict.fromkeys(errs)) if errs else "None",
@@ -553,17 +586,47 @@ def score_row(row: dict, prompt: dict, key: dict, newer: dict[str, list[dict]] |
         "number_value": "" if value is None else f"{value:g}",
         "number_diff": "" if diff is None else f"{diff:+g}",
         "score_notes": "; ".join(notes),
+        "answer_key_row": "found" if key else "missing",
+        "score_flags": "; ".join(flags),
+        **mcp,
     })
     return row
 
 
+def attach_mcp_log(df: pd.DataFrame, jsonl_path: str) -> pd.DataFrame:
+    """Fill search_log from a transcripts.jsonl (mcp_test.py output), matched on id + mode."""
+    logs = {}
+    with open(jsonl_path, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                d = json.loads(line)
+                if d.get("calls"):
+                    logs[(d["id"], d.get("mode", ""))] = json.dumps({"tool_calls": d["calls"]}, ensure_ascii=False)
+    if "search_log" not in df.columns:
+        df["search_log"] = ""
+    df["search_log"] = [s or logs.get((i, m), "") for s, i, m in zip(df["search_log"], df["id"], df["mode"])]
+    return df
+
+
+def missing_key_rows(scored: pd.DataFrame) -> pd.DataFrame:
+    """Every answer that has no answer-key row (so it got no Number/Year score)."""
+    cols = [c for c in ("id", "model", "mode", "thinking", "web_search", "repeat") if c in scored.columns]
+    return scored.loc[scored["answer_key_row"] == "missing", cols]
+
+
 def score_file(results_path: str, answer_key_path: str, prompt_paths: list[str],
-               newer_path: str = NEWER_FIGURES_PATH) -> pd.DataFrame:
+               newer_path: str = NEWER_FIGURES_PATH, mcp_log: str | None = None) -> pd.DataFrame:
     df = read_csv_str(results_path)
     for c in RESULTS_COLUMNS + SCORER_EXTRA_COLUMNS:
         if c not in df.columns:
             df[c] = ""
-    key_lookup = load_answer_key(answer_key_path)
+    if mcp_log:
+        df = attach_mcp_log(df, mcp_log)
+    if os.path.exists(answer_key_path):
+        key_lookup = load_answer_key(answer_key_path)
+    else:
+        print(f"warning: answer key {answer_key_path} not found; nothing can be scored against it", file=sys.stderr)
+        key_lookup = {}
     prompts = load_prompts(prompt_paths)
     newer = load_newer_figures(newer_path)
     rows = [score_row(dict(r), prompts.get(r["id"], {}), key_lookup.get(r["id"], {}), newer)
@@ -586,13 +649,33 @@ def main() -> None:
     ap.add_argument("--inplace", action="store_true", help="overwrite the input file")
     ap.add_argument("--newer-figures", default=NEWER_FIGURES_PATH,
                     help="verified newer UNICEF figures for the Portal lag score (default: data/newer_unicef_figures.csv)")
+    ap.add_argument("--mcp-log", help="transcripts.jsonl from mcp_test.py, to add tool-call logs for the MCP metrics")
     a = ap.parse_args()
 
-    out = score_file(a.results, a.answer_key, a.prompts, a.newer_figures)
+    out = score_file(a.results, a.answer_key, a.prompts, a.newer_figures, a.mcp_log)
     path = a.results if a.inplace else (a.out or re.sub(r"\.csv$", "", a.results) + "_scored.csv")
     out.to_csv(path, index=False)
-    counts = out["number_score"].value_counts().to_dict()
+    counts = out["number_score"].replace("", "(no score)").value_counts().to_dict()
     print(f"scored {len(out)} rows -> {path}\nnumber scores: {counts}")
+
+    missing = missing_key_rows(out)
+    if len(missing):
+        ids = sorted(missing["id"].unique())
+        miss_path = re.sub(r"\.csv$", "", path) + "_missing_key.csv"
+        missing.to_csv(miss_path, index=False)
+        print(f"\nWARNING: {len(missing)} of {len(out)} answers ({len(ids)} prompts) have no answer-key row, so their "
+              f"Number and Year scores are blank.\n  prompts: {', '.join(ids)}\n  full list -> {miss_path}\n"
+              f"  fix: add these prompts to the answer key (pipeline/answer_key.py), then re-run the scorer.")
+
+    if (out["mcp_tool_called"] != "").any():
+        m = out[out["mcp_tool_called"] != ""]
+        def pct(col):
+            n = int((m[col] == "Y").sum()); d = int(m[col].isin(["Y", "N"]).sum())
+            return f"{n}/{d}"
+        print(f"\nMCP answers: {len(m)}  tool called {pct('mcp_tool_called')}  right country {pct('mcp_right_country')}  "
+              f"right indicator {pct('mcp_right_indicator')}  right year {pct('mcp_right_year')}  "
+              f"number from tool {pct('mcp_number_matches_tool')}  source matches {pct('mcp_source_matches')}  "
+              f"grounded but outdated {int((m['grounded_but_outdated'] == 'Y').sum())}")
 
 
 if __name__ == "__main__":

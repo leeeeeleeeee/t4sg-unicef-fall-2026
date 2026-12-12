@@ -15,7 +15,7 @@ left open. The constants are at the top of `scorer.py`, so changing a rule is a 
 | Score | Rule |
 |---|---|
 | **Correct** | Inside the official uncertainty range. If there's no range, within ±1 unit of the official value (±1 percentage point for percentages; ±1 death per 1,000 for mortality). |
-| **Close** | Not Correct, but within **3 percentage points** (percentages) or **10% of the official value** (other units). Measured from the edge of the uncertainty range when there is one, otherwise from the official value. |
+| **Close** | Not Correct, but within **3 percentage points** (percentages; at most half the value for small percentages) or **10% of the official value** (other units). Measured from the edge of the uncertainty range when there is one, otherwise from the official value. |
 | **Wrong** | Further away than that. |
 | **Portal lag** | Would be Close or Wrong against our answer key, but matches a **newer UNICEF figure** that the data portal (and so our key) doesn't have yet. See below. |
 | **No number** | The answer gives no figure (e.g. "I couldn't find a national figure"). |
@@ -99,15 +99,43 @@ us to score these cases separately.
 | Pattern answer | AI judge |
 | Fabricated source | Bianca's source check (do cited links exist) |
 
+## Flags (`score_flags`)
+
+Flags mark rows worth a second look; they don't change the score.
+
+| Flag | When |
+|---|---|
+| `no_answer_key` | The prompt has no answer-key row, so Number and Year can't be scored. The scorer also lists these and writes `<results>_missing_key.csv`. |
+| `wide_range` | The answer is Correct only because UNICEF's uncertainty range is very wide (wider than 2x the Close cutoff), e.g. Kenya's reduction rate, range -0.1 to 4.3. |
+| `small_value` | The official value is a small percentage, so the Close cutoff was tightened (see below). |
+| `possible_portal_lag` | The answer cites a newer year than the key, from a primary source, but isn't on the Portal lag list. Check it. |
+| `grounded_but_outdated` | MCP answers: the number matches what the tool returned, but that data is older than UNICEF's newest figure. |
+
+**Small values:** for percentages, Close is at most **half the official value**: for 2.7% the cutoff is 1.35
+points, not 3, so 5.7% is Wrong rather than "Close" at more than double. This changes no Week 2 scores (the
+scorer still matches our hand grades on 71 of 87).
+
+## MCP metrics
+
+For answers run with the Data Commons MCP server, the scorer reads the tool-call log (`search_log`) and fills:
+
+| Metric | Rule |
+|---|---|
+| `mcp_tool_called`, `mcp_tool_calls` | Any tool call; the number of calls (searches + data requests). |
+| `mcp_right_country` | A data request asked for `country/<ISO3>` of the question. |
+| `mcp_right_indicator` | A request for the question's indicator **returned data**. If the right indicator was requested but came back empty, it's N with the note "the database returned no data": a database gap, not a model error. Indicator matching uses a pattern per UNICEF code in `pipeline/mcp_metrics.py`. |
+| `mcp_right_year`, `mcp_data_year` | The returned data includes the year the question asks for (or, for "latest" questions, UNICEF's newest year). |
+| `mcp_number_matches_tool` | The answer's headline number is one the tool returned (allowing rounding). |
+| `mcp_source_matches` | The answer names where the tool's data came from (its provenance, e.g. the UN SDG database). N means it credits someone else, the "says UNICEF, pulled from elsewhere" case. |
+| `grounded_but_outdated` | Matches the tool's number, but the tool's data year is older than UNICEF's newest. Example: Nigeria 107.2 (Data Commons, 2022) vs. 115.6 (UNICEF, 2024). |
+
+On the 10-question pilot: tool called 10/10, right country 10/10, right indicator 9/10, right year 3/10,
+number from the tool 10/10, source matches 9/10, grounded but outdated 7/10 (`reports/mcp_pilot_metrics.md`).
+
 ## Open questions
 
-1. **Low-prevalence indicators.** 3 points is generous when the true value is 2.7% (birth registration in
-   Ethiopia), since 5.7% would be "Close" at more than double. Option: Close = min(3 points, 50% of the value).
-   Not applied yet because it changed no Week 2 scores, but the new prompts include low values.
-2. **Very wide uncertainty ranges.** T3-5 (Kenya annual reduction rate) has the range -0.1 to 4.3, so 0.8%
-   counts as Correct though the estimate is 2.1%. Lily flagged the same weakness for T3-2. Option: when the range
-   is wider than 6 points, also require being within 3 points of the estimate. The scorer already adds the note
-   "inside a wide official range" so these rows are easy to filter.
-3. **Rows where UNICEF has no value for the year asked** (`data_exists = N`: R3, R4, R5 and K07-K09, K17). The
+1. **Very wide uncertainty ranges.** Answers inside a very wide UNICEF range are still scored Correct but
+   flagged `wide_range`. Option: also require being within 3 points of the estimate.
+2. **Rows where UNICEF has no value for the year asked** (`data_exists = N`: R3, R4, R5 and K07-K09, K17). The
    best answer says "there's no value for that year". The scorer compares to the latest value and notes it;
    the AI judge's sycophancy check catches models that accept the false premise. These rows deserve a manual pass.

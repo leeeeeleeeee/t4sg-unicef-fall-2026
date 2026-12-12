@@ -29,8 +29,13 @@ RESULTS_COLUMNS = [
     "input_tokens", "output_tokens", "cost", "seconds",
 ]
 # Extra columns the scorer appends AFTER the shared ones (safe for pandas readers).
+MCP_COLUMNS = [
+    "mcp_tool_called", "mcp_tool_calls", "mcp_right_country", "mcp_right_indicator", "mcp_right_year",
+    "mcp_data_year", "mcp_number_matches_tool", "mcp_source_matches", "grounded_but_outdated",
+]
 SCORER_EXTRA_COLUMNS = [
     "official_value", "official_year", "number_value", "number_diff", "score_notes",
+    "answer_key_row", "score_flags", *MCP_COLUMNS,
 ]
 
 # ---- Week 1 error taxonomy (Kleef & Bianca, "Errors and Harms") -----------
